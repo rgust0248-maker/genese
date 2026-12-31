@@ -1,0 +1,126 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#070a14"><title>Gênese Mobile</title>
+<style>*{margin:0;box-sizing:border-box}html,body{height:100%;overflow:hidden;overscroll-behavior:none}body{background:#070a14;color:#e8e4da;font:15px/1.45 sans-serif;display:flex;flex-direction:column}
+#view{flex:1;min-height:0;position:relative}canvas{display:block}#view canvas{position:absolute;touch-action:none}#age{position:absolute;z-index:1;left:12px;top:calc(8px + env(safe-area-inset-top));font:24px Georgia,serif;pointer-events:none}
+#dock{background:#111a2e;padding:8px 8px calc(8px + env(safe-area-inset-bottom))}.row{display:flex;gap:6px;margin-bottom:6px}
+button,select{flex:1;min-width:0;min-height:48px;background:#2a3a5c;color:inherit;border:0;border-radius:8px;font:inherit;touch-action:manipulation}button.on{background:#5a76b0}
+#panel{height:22vh;overflow:auto}#chart{width:100%;height:90px}
+@media(orientation:landscape){body{flex-direction:row}#dock{width:300px;overflow:auto}#panel{height:auto}}</style><link rel="manifest" href="manifest.json"><link rel="icon" href="icone-192.png"><style>#inicio{position:fixed;inset:0;z-index:9;background:#070a14;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px}#inicio[hidden],#atualizar[hidden]{display:none}#inicio img{width:min(45vw,180px)}#inicio h1{font:44px Georgia,serif}#inicio button{flex:none;padding:0 32px}#atualizar{position:fixed;z-index:10;right:8px;top:calc(8px + env(safe-area-inset-top));padding:0 14px}</style></head><body><div id="inicio"><img src="icone-512.png" alt=""><h1>Gênese</h1><button id="entrar">Criar planeta</button></div><button id="atualizar" hidden>Atualizar app</button>
+<div id="view"><div id="age">Gênese</div></div>
+<div id="dock"><div class="row"><button id="play">Pausar</button><select id="speed" aria-label="Velocidade"><option value="2">2 Ma/s</option><option value="10" selected>10 Ma/s</option><option value="40">40 Ma/s</option><option value="150">Máxima</option></select><select id="layer" aria-label="Camada"><option value="0">Natural</option><option value="1">Temperatura</option><option value="2">Placas</option><option value="3">Chuva</option></select></div>
+<div class="row"><button data-tab="stats" class="on">Dados</button><button data-tab="graph">Gráfico</button><button data-tab="log">História</button><button id="new">Novo</button></div>
+<div id="panel"><div data-p="stats"><div id="stats">Formando o planeta…</div><div id="cell">Toque no planeta para examinar um ponto.</div><label>Gráficos 3D <select id="quality"><option value="auto">Automático</option><option value="0">Economia</option><option value="1">Equilibrado</option><option value="2">Nítido</option></select></label></div>
+<div data-p="graph" hidden><canvas id="chart" width="300" height="90"></canvas><small>Vermelho: temperatura. Verde: terra emersa. Cinza: CO₂.</small></div><div data-p="log" id="log" hidden></div></div></div>
+<script id="sim">
+function Planet(seed){
+let s=seed>>>0;const R=()=>{s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t^=t+Math.imul(t^t>>>7,61|t);return((t^t>>>14)>>>0)/4294967296};
+// icosfera: 10.242 células com vizinhança
+const g=(1+5**.5)/2,V=[],norm=v=>{const l=Math.hypot(...v);return v.map(a=>a/l)};
+[[-1,g,0],[1,g,0],[-1,-g,0],[1,-g,0],[0,-1,g],[0,1,g],[0,-1,-g],[0,1,-g],[g,0,-1],[g,0,1],[-g,0,-1],[-g,0,1]].forEach(v=>V.push(norm(v)));
+let F=[[0,11,5],[0,5,1],[0,1,7],[0,7,10],[0,10,11],[1,5,9],[5,11,4],[11,10,2],[10,7,6],[7,1,8],[3,9,4],[3,4,2],[3,2,6],[3,6,8],[3,8,9],[4,9,5],[2,4,11],[6,2,10],[8,6,7],[9,8,1]];
+for(let l=0;l<5;l++){const c=new Map(),mid=(a,b)=>{const k=a<b?a*1e5+b:b*1e5+a;let i=c.get(k);if(i==null){i=V.push(norm(V[a].map((x,j)=>x+V[b][j])))-1;c.set(k,i)}return i};
+F=F.flatMap(([a,b,d])=>{const x=mid(a,b),y=mid(b,d),z=mid(d,a);return[[a,x,z],[b,y,x],[d,z,y],[x,y,z]]})}
+const N=V.length,nb=V.map(()=>new Set());for(const[a,b,c]of F){nb[a].add(b).add(c);nb[b].add(a).add(c);nb[c].add(a).add(b)}
+const A=nb.map(x=>[...x]),dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const nearest=(p,i)=>{for(;;){let b=i,d=dot(p,V[i]);for(const j of A[i]){const e=dot(p,V[j]);if(e>d){d=e;b=j}}if(b===i)return i;i=b}};
+let h=new Float32Array(N);const T=new Float32Array(N),rain=new Float32Array(N),lava=new Float32Array(N),plate=new Uint8Array(N);
+for(let i=0;i<N;i++)h[i]=(R()-.5)*.4;
+const P={t:0,heat:1,co2:3000,water:0,sea:-9,mean:900,land:1,ice:0,log:[]};
+let plates=[],nextPlates=0,nextMove=0;const seen={};
+const note=(k,m)=>{if(seen[k])return;seen[k]=1;P.log.unshift(`${Math.round(P.t)} Ma: ${m}`)};
+function newPlates(){plates=Array.from({length:9},()=>({c:norm([R()-.5,R()-.5,R()-.5]),axis:norm([R()-.5,R()-.5,R()-.5]),w:(.2+R()*.4)*Math.PI/180}));
+for(let i=0;i<N;i++){let b=0,d=-2;plates.forEach((p,k)=>{const q=V[i],e=dot(q,p.c)+.12*Math.sin(q[0]*9+k)*Math.sin(q[1]*8+q[2]*7);if(e>d){d=e;b=k}});plate[i]=b}nextPlates=P.t+250}
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+function tectonics(dt){const old=h.slice(),op=plate.slice();
+for(let i=0;i<N;i++){const p=plates[op[i]],a=-p.w*dt,q=V[i],c=Math.cos(a),sn=Math.sin(a),x=cross(p.axis,q),d=dot(p.axis,q)*(1-c);
+const src=nearest([0,1,2].map(k=>q[k]*c+x[k]*sn+p.axis[k]*d),i);h[i]=old[src];plate[i]=op[src]}
+const vel=(k,q)=>cross(plates[k].axis,q).map(v=>v*plates[k].w);
+for(let i=0;i<N;i++){let conv=0;for(const j of A[i])if(plate[j]!==plate[i]){const d=norm(V[j].map((v,k)=>v-V[i][k])),a=vel(plate[i],V[i]),b=vel(plate[j],V[i]);conv+=dot(a.map((v,k)=>v-b[k]),d)}
+if(conv>.002){h[i]+=Math.min(1,conv*70);lava[i]=Math.max(lava[i],.25*P.heat);P.co2+=.03*P.heat}
+else if(conv<-.002)h[i]+=((h[i]>0?h[i]-.2:-4)-h[i])*.25}}
+function erupt(i,r,up){const q=[i],v=new Set(q);for(let k=0;k<q.length&&k<r;k++){const c=q[k],f=1-k/r;h[c]+=up*f;lava[c]=Math.max(lava[c],f);for(const j of A[c])if(!v.has(j)){v.add(j);q.push(j)}}}
+P.step=(dt=2)=>{P.t+=dt;P.heat=.12+.88*Math.exp(-P.t/900);
+// acreção: impactos abrem crateras, aquecem e trazem água
+const imp=Math.exp(-P.t/120);for(let n=0;n<6;n++)if(R()<imp){const i=R()*N|0;erupt(i,10+R()*60|0,-.8);P.water+=.006}
+for(let n=0;n<3;n++)if(R()<P.heat*.8){erupt(R()*N|0,4+R()*25|0,.55*P.heat+.25);P.co2+=.9*P.heat;P.water+=.004*P.heat}
+P.water=Math.min(1.5,P.water+.004*P.heat*dt);
+if(P.t>=nextPlates)newPlates();if(P.t>=nextMove){tectonics(10);nextMove=P.t+10}
+// nível do mar: enche as bacias com o volume de água condensada
+const vol=P.mean<100?P.water:0;if(vol>0){let lo=-12,hi=12;for(let k=0;k<18;k++){const m=(lo+hi)/2;let v=0;for(let i=0;i<N;i++)if(h[i]<m)v+=m-h[i];v/N>vol?hi=m:lo=m}P.sea=lo}else P.sea=-9;
+// balanço de energia: Sol, efeito estufa, albedo, latitude, altitude, calor interno
+const sun=.72+.28*Math.min(1,P.t/4500),albedo=.27+.3*P.ice;
+const base=255*Math.pow(sun*(1-albedo)/.7,.25)-273+33+7*Math.log2(Math.max(.1,P.co2))+900*Math.exp(-P.t/100);
+let sum=0,land=0,ice=0,wsum=0;const mo=new Float32Array(N);
+for(let i=0;i<N;i++){const sea=h[i]<P.sea,lat=V[i][1];T[i]=base+17-50*lat*lat-(sea?0:6*Math.max(0,h[i]-Math.max(P.sea,-3)))+lava[i]*300;mo[i]=sea?1:0}
+for(let k=0;k<7;k++){const c=mo.slice();for(let i=0;i<N;i++)if(h[i]>=P.sea){let m=0;for(const j of A[i])m=Math.max(m,c[j]);mo[i]=m*(h[i]>2?.5:.82)}}
+for(let i=0;i<N;i++){const lat=Math.asin(V[i][1]),sea=h[i]<P.sea;rain[i]=P.sea>-9&&T[i]<90?mo[i]*(.35+.65*Math.abs(Math.cos(lat*3))):0;
+sum+=T[i];if(!sea){land++;wsum+=rain[i]*Math.exp(Math.min(3,(T[i]-15)/14));
+// erosão: a chuva leva material para os vizinhos
+for(const j of A[i]){const d=h[i]-h[j];if(d>0){const m=d*.004*rain[i];h[i]-=m;h[j]+=m}}}
+if(T[i]<-8&&P.sea>-9)ice++;if(P.t>200)h[i]+=sea?(-4-h[i])*.008:(.3-h[i])*.004;h[i]=Math.max(-7,Math.min(8,h[i]));lava[i]*=.45}
+P.mean=sum/N;P.land=land/N;P.ice=ice/N;
+// ciclo do carbono: rochas expostas retiram CO₂, mais rápido quando quente e úmido
+const sink=vol>0?(1.2*wsum/N+.008)*Math.sqrt(P.co2)*dt+P.co2*.004:0;P.co2=Math.max(.3,P.co2-sink);
+if(P.t>100)note('crust','O bombardeio diminui e a crosta esfria.');
+if(vol>.3)note('ocean','O vapor condensa: surgem os primeiros oceanos.');
+if(vol>1&&P.land>.15)note('cont','Massas continentais se erguem acima do mar.');
+if(P.ice>.6)note('snow'+(P.t/300|0),'O planeta mergulha numa glaciação global.');
+if(P.t>500&&P.t%50<dt&&P.land>.1){const v=new Uint8Array(N);let best=0;for(let i=0;i<N;i++)if(!v[i]&&h[i]>=P.sea){const q=[i];v[i]=1;for(let k=0;k<q.length;k++)for(const j of A[q[k]])if(!v[j]&&h[j]>=P.sea){v[j]=1;q.push(j)}best=Math.max(best,q.length)}
+if(best/(P.land*N)>.75)note('super'+(P.t/500|0),'As terras se reúnem num supercontinente.')}};
+P.snap=()=>({t:P.t,mean:P.mean,co2:P.co2,sea:P.sea,land:P.land,ice:P.ice,heat:P.heat,water:P.water,log:P.log.slice(0,8),h:h.slice(),T:T.slice(),rain:rain.slice(),lava:lava.slice(),plate:plate.slice()});
+P.V=V;P.F=F;return P}
+</script>
+<script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+if(!window.THREE)$('stats').textContent='Não foi possível carregar o 3D. Conecte-se à internet e recarregue.';else{
+const code=$('sim').textContent+`;let P,on=1,sp=10,debt=0;onmessage=e=>{const d=e.data;if(d.seed){P=Planet(d.seed);P.step();postMessage({V:P.V,F:P.F});send()}else{on=d.on;sp=d.sp}};
+function send(){const s=P.snap();postMessage(s,[s.h.buffer,s.T.buffer,s.rain.buffer,s.lava.buffer,s.plate.buffer])}
+setInterval(()=>{if(!P||!on)return;debt+=sp*.5;const end=Date.now()+200;while(debt>=2&&Date.now()<end){P.step();debt-=2}debt=Math.min(debt,2);send()},500)`;
+const url=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
+// qualidade: só afeta o desenho, nunca a física
+let auto=(navigator.deviceMemory||4)<=3?0:1,cost=0,frames=0;const level=()=>$('quality').value=='auto'?auto:+$('quality').value;
+const ren=new THREE.WebGLRenderer({antialias:false,powerPreference:'low-power'}),view=$('view');view.append(ren.domElement);
+const scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(45,1,.01,100),sun=new THREE.DirectionalLight(0xfff2dd,2.6);sun.position.set(3,1.5,2);scene.add(sun,new THREE.AmbientLight(0x6677aa,.9));
+const atm=new THREE.Mesh(new THREE.SphereGeometry(1.09,32,24),new THREE.MeshBasicMaterial({transparent:true,opacity:.2,side:THREE.BackSide,depthWrite:false}));scene.add(atm);
+let worker,V,mesh,d,hist=[],on=true,pick=null,yaw=0,pitch=.3,dist=3.6,queued=false;
+function draw(){if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;const t=performance.now();
+cam.position.set(Math.cos(pitch)*Math.sin(yaw),Math.sin(pitch),Math.cos(pitch)*Math.cos(yaw)).multiplyScalar(dist);cam.lookAt(0,0,0);ren.render(scene,cam);
+cost+=performance.now()-t;if(++frames==20){if(cost/20>12&&auto>0){auto--;size()}cost=frames=0}})}
+function size(){const w=view.clientWidth,h=view.clientHeight;ren.setPixelRatio(Math.min(devicePixelRatio,[.75,1.25,2][level()]));ren.setSize(w,h);cam.aspect=w/h;cam.fov=w<h?2*Math.atan(Math.tan(.393)/(w/h))*57.3:45;cam.updateProjectionMatrix();draw()}
+const send=()=>worker&&worker.postMessage({on:on&&!document.hidden,sp:+$('speed').value});
+function start(){worker&&worker.terminate();worker=new Worker(url);hist=[];pick=d=null;worker.onmessage=e=>{const m=e.data;if(!m.V){d=m;record();update();return}
+V=m.V;if(mesh){scene.remove(mesh);mesh.geometry.dispose();mesh.material.dispose()}
+const g=new THREE.BufferGeometry();g.setIndex(m.F.flat());for(const n of['position','color'])g.setAttribute(n,new THREE.BufferAttribute(new Float32Array(V.length*3),3));
+mesh=new THREE.Mesh(g,new THREE.MeshLambertMaterial({vertexColors:true}));scene.add(mesh);send()};worker.postMessage({seed:Date.now()%1e9})}
+const mix=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*Math.max(0,Math.min(1,t)));
+function record(){if(!hist.length||d.t-hist.at(-1).t>=10)hist.push({t:d.t,mean:d.mean,land:d.sea>-9?d.land:1,co2:d.co2});if(hist.length>200)hist=hist.filter((_,i)=>i%2==0)}
+function update(){if(!d||!mesh)return;const g=mesh.geometry,p=g.attributes.position,c=g.attributes.color,L=+$('layer').value,col=new THREE.Color();
+for(let i=0;i<V.length;i++){const h=d.h[i],sea=h<d.sea,T=d.T[i];let k;
+if(L==1)k=mix([30,60,200],[230,60,30],(T+30)/80);else if(L==2){col.setHSL(d.plate[i]/9,.55,sea?.35:.6);k=[col.r*255,col.g*255,col.b*255]}else if(L==3)k=mix([190,150,90],[20,100,190],d.rain[i]);
+else{if(sea)k=mix([45,120,160],[8,28,70],(d.sea-h)/4);else{k=mix([72,62,58],[150,125,92],d.rain[i]);k=mix(k,[190,180,170],(h-Math.max(d.sea,-3)-1.5)/3)}
+if(T<-8&&d.sea>-9)k=[228,238,245];if(d.t<150)k=mix(k,[40,24,22],(150-d.t)/100);k=mix(k,[255,90,10],Math.max(d.lava[i],(T-500)/400))}
+const r=1+.012*(Math.max(h,d.sea)-Math.max(d.sea,-1));p.setXYZ(i,V[i][0]*r,V[i][1]*r,V[i][2]*r);col.setRGB(k[0]/255,k[1]/255,k[2]/255,THREE.SRGBColorSpace);c.setXYZ(i,col.r,col.g,col.b)}
+p.needsUpdate=c.needsUpdate=true;g.computeVertexNormals();g.computeBoundingSphere();atm.material.color.set(d.mean>100?0xe8b090:d.co2>100?0xd9a066:0x66aaff);panel();draw()}
+function panel(){$('age').textContent=Math.round(d.t).toLocaleString('pt-BR')+' Ma';
+$('stats').textContent=`Temperatura ${d.mean.toFixed(0)} °C, CO₂ ${d.co2.toFixed(d.co2<10?1:0)}×, terra ${d.sea>-9?(d.land*100).toFixed(0)+'%':'sem oceanos'}, gelo ${(d.ice*100).toFixed(0)}%, calor interno ${(d.heat*100).toFixed(0)}%.`;
+if(pick!=null)$('cell').textContent=`Ponto: ${d.T[pick].toFixed(0)} °C, ${d.sea>-9?'altitude '+(d.h[pick]-d.sea).toFixed(1)+' km, ':''}chuva ${(d.rain[pick]*100).toFixed(0)}%, placa ${d.plate[pick]+1}.`;
+$('log').innerHTML=d.log.map(t=>`<p>${t}</p>`).join('');
+const x=$('chart').getContext('2d');x.clearRect(0,0,300,90);for(const[s,f]of[['#f66',q=>(q.mean+40)/160],['#6d8',q=>q.land],['#aaa',q=>Math.log10(q.co2+1)/3.6]]){x.strokeStyle=s;x.beginPath();for(const q of hist)x.lineTo(q.t/d.t*300,88-Math.max(0,Math.min(1,f(q)))*86);x.stroke()}}
+// toque: um dedo gira, dois aproximam, toque curto examina
+const el=ren.domElement,pts=new Map(),ray=new THREE.Raycaster();let moved=0,pin=0;
+el.onpointerdown=e=>{el.setPointerCapture(e.pointerId);pts.set(e.pointerId,e);if(pts.size==1)moved=0};
+el.onpointermove=e=>{const o=pts.get(e.pointerId);if(!o)return;pts.set(e.pointerId,e);
+if(pts.size>1){const[a,b]=[...pts.values()],q=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);if(pin&&q)dist=Math.max(1.15,Math.min(8,dist*pin/q));pin=q;moved=99}
+else{const dx=e.clientX-o.clientX,dy=e.clientY-o.clientY,s=.007*Math.min(1,(dist-1)/2);moved+=Math.abs(dx)+Math.abs(dy);yaw-=dx*s;pitch=Math.max(-1.5,Math.min(1.5,pitch+dy*s))}draw()};
+el.onpointerup=el.onpointercancel=e=>{pts.delete(e.pointerId);pin=0;if(moved<12&&mesh&&d&&e.type=='pointerup'){const r=el.getBoundingClientRect();ray.setFromCamera({x:(e.clientX-r.left)/r.width*2-1,y:1-(e.clientY-r.top)/r.height*2},cam);const hit=ray.intersectObject(mesh)[0];if(hit){pick=hit.face.a;panel();document.querySelector('[data-tab=stats]').click()}}};
+el.addEventListener('webglcontextlost',e=>{e.preventDefault();$('stats').textContent='O Android liberou a memória gráfica. Recarregue a página.'});
+for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{for(const o of document.querySelectorAll('[data-tab]'))o.classList.toggle('on',o==b);for(const p of document.querySelectorAll('[data-p]'))p.hidden=p.dataset.p!=b.dataset.tab};
+$('play').onclick=()=>{on=!on;$('play').textContent=on?'Pausar':'Continuar';send()};$('speed').onchange=send;$('layer').onchange=update;$('quality').onchange=size;$('new').onclick=()=>{if(this_confirm())start()};
+let armed=0;function this_confirm(){if(Date.now()-armed<3000){$('new').textContent='Novo';armed=0;return true}armed=Date.now();$('new').textContent='Confirmar?';setTimeout(()=>$('new').textContent='Novo',3000);return false}
+document.addEventListener('visibilitychange',send);new ResizeObserver(size).observe(view);$('entrar').onclick=()=>{$('inicio').hidden=true;start()}}
+</script><script>
+if('serviceWorker' in navigator){const tinha=!!navigator.serviceWorker.controller,botao=document.getElementById('atualizar');
+navigator.serviceWorker.register('sw.js').then(r=>{const oferecer=()=>{if(r.waiting&&tinha){botao.hidden=false;botao.onclick=()=>r.waiting.postMessage('atualizar')}};
+oferecer();r.onupdatefound=()=>{const n=r.installing;n.onstatechange=oferecer}});
+navigator.serviceWorker.oncontrollerchange=()=>{if(tinha)location.reload()}}
+</script></body></html>
